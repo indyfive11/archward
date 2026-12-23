@@ -55,7 +55,7 @@ def _stub_snapshot(monkeypatch, calls: list[str]):
         calls.append("snapshot")
         raise RuntimeError("stop here — lock test only cares about entry")
 
-    monkeypatch.setattr(pl.gates_phase, "preflight_checks", lambda cfg, bus: [])
+    monkeypatch.setattr(pl.gates_phase, "preflight_checks", lambda cfg, bus, **kw: [])
     monkeypatch.setattr(pl.snapshot_phase, "take_snapshot", _take)
 
 

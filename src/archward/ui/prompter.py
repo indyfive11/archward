@@ -237,7 +237,7 @@ class UpdatePrompter(QObject):
             label = label.split("::", 1)[1].strip()
         self._event.clear()
         self._answer = ""
-        self._show_prompt.emit(label, default_response(kind))
+        self._show_prompt.emit(label, default_response(kind, line))
         self._event.wait()
         return self._answer
 

@@ -44,11 +44,19 @@ def _pkg(name: str, risk: RiskLevel, reason: str | None = None) -> PendingUpdate
     )
 
 
-def _fake_preview(replacements=(), conflicts=()):
-    p = MagicMock()
-    p.replacements = replacements
-    p.conflicts = conflicts
-    return p
+def _fake_preview(replacements=(), conflicts=(), probe=None):
+    from archward.pacman.query import ConflictProbe, TransactionPreview
+    from archward.pipeline.risk import PreviewOutcome
+
+    return PreviewOutcome(
+        preview=TransactionPreview(
+            package_count=len(replacements),
+            replacements=tuple(replacements),
+            conflicts=tuple(conflicts),
+            raw="",
+        ),
+        probe=probe or ConflictProbe(status="skip", reason="test stub"),
+    )
 
 
 # ── cmd_risk output ───────────────────────────────────────────────────────
@@ -57,7 +65,7 @@ def _fake_preview(replacements=(), conflicts=()):
 def test_risk_no_updates(monkeypatch, capsys) -> None:
     monkeypatch.setattr(cmd, "build_config", lambda *a, **k: _fake_cfg())
     monkeypatch.setattr(cmd, "classify_pending", lambda cfg, bus: ClassifiedPending())
-    monkeypatch.setattr(cmd, "preview_transaction", lambda bus: _fake_preview())
+    monkeypatch.setattr(cmd, "preview_transaction", lambda bus, cfg=None: _fake_preview())
 
     args = Namespace(no_aur=True)
     code = cmd.cmd_risk(args, None)
@@ -71,7 +79,7 @@ def test_risk_groups_by_level_high_before_low(monkeypatch, capsys) -> None:
         _pkg("vim", RiskLevel.LOW),
         _pkg("glibc", RiskLevel.HIGH, reason="in high-risk list"),
     ]))
-    monkeypatch.setattr(cmd, "preview_transaction", lambda bus: _fake_preview())
+    monkeypatch.setattr(cmd, "preview_transaction", lambda bus, cfg=None: _fake_preview())
 
     args = Namespace(no_aur=True)
     cmd.cmd_risk(args, None)
@@ -84,7 +92,7 @@ def test_risk_groups_by_level_high_before_low(monkeypatch, capsys) -> None:
 def test_risk_shows_aur_pending(monkeypatch, capsys) -> None:
     monkeypatch.setattr(cmd, "build_config", lambda *a, **k: _fake_cfg())
     monkeypatch.setattr(cmd, "classify_pending", lambda cfg, bus: ClassifiedPending())
-    monkeypatch.setattr(cmd, "preview_transaction", lambda bus: _fake_preview())
+    monkeypatch.setattr(cmd, "preview_transaction", lambda bus, cfg=None: _fake_preview())
 
     fake_helper = MagicMock()
     fake_helper.name = "yay"
@@ -103,7 +111,7 @@ def test_risk_shows_aur_pending(monkeypatch, capsys) -> None:
 def test_risk_no_aur_flag_skips_helper(monkeypatch, capsys) -> None:
     monkeypatch.setattr(cmd, "build_config", lambda *a, **k: _fake_cfg())
     monkeypatch.setattr(cmd, "classify_pending", lambda cfg, bus: ClassifiedPending())
-    monkeypatch.setattr(cmd, "preview_transaction", lambda bus: _fake_preview())
+    monkeypatch.setattr(cmd, "preview_transaction", lambda bus, cfg=None: _fake_preview())
 
     import archward.aur.helper as helper_mod
     called = []
@@ -119,7 +127,7 @@ def test_risk_always_exits_0(monkeypatch, capsys) -> None:
     monkeypatch.setattr(cmd, "classify_pending", lambda cfg, bus: ClassifiedPending(updates=[
         _pkg("glibc", RiskLevel.HIGH),
     ]))
-    monkeypatch.setattr(cmd, "preview_transaction", lambda bus: _fake_preview())
+    monkeypatch.setattr(cmd, "preview_transaction", lambda bus, cfg=None: _fake_preview())
 
     args = Namespace(no_aur=True)
     assert cmd.cmd_risk(args, None) == 0

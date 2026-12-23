@@ -468,8 +468,8 @@ def _tty_prompt_provider(line: str, kind) -> str:
     try:
         answer = input(f"{line} ").strip()
     except EOFError:
-        return default_response(kind)
-    return answer if answer else default_response(kind)
+        return default_response(kind, line)
+    return answer if answer else default_response(kind, line)
 
 
 def _detect_command(yes: bool, config_path) -> int:
@@ -638,9 +638,19 @@ def main(argv: list[str] | None = None) -> int:
         # closed) and every prompt got its default answer — while the help
         # text promised "approve manually in a terminal".
         prompt_provider = None
-        if not cfg.pacman.noconfirm and mode is not Mode.DRY_RUN:
-            if sys.stdin.isatty():
-                prompt_provider = _tty_prompt_provider
+        if mode is Mode.INTERACTIVE and sys.stdin.isatty():
+            # v0.5.2: wire the TTY provider for every interactive terminal
+            # run, noconfirm included — the pipeline only uses it under
+            # noconfirm for the conflict retry (ask the user instead of
+            # failing). --auto and --dry-run never get a provider.
+            prompt_provider = _tty_prompt_provider
+        elif not cfg.pacman.noconfirm and mode is not Mode.DRY_RUN:
+            if mode is Mode.AUTO:
+                print(
+                    "archward: --auto with pacman.noconfirm=false — pacman "
+                    "prompts receive their default answers.",
+                    file=sys.stderr,
+                )
             else:
                 print(
                     "archward: pacman.noconfirm=false but stdin is not a "

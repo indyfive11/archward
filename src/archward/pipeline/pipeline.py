@@ -153,6 +153,7 @@ def run_pipeline(
     prompt_provider: PromptProvider | None = None,
     pkgbuild_reviewer: PkgbuildReviewer | None = None,
     acquire_instance_lock: bool = True,
+    config_stale_note: str | None = None,
 ) -> PipelineResult:
     """Run the full pipeline. Never raises on update failure — see PipelineResult.
 
@@ -179,6 +180,7 @@ def run_pipeline(
                 auto_yes=auto_yes, no_aur=no_aur, cancel_event=cancel_event,
                 prompter=prompter, config_path=config_path,
                 prompt_provider=prompt_provider, pkgbuild_reviewer=pkgbuild_reviewer,
+                config_stale_note=config_stale_note,
             )
             return result
 
@@ -216,6 +218,7 @@ def run_pipeline(
                 auto_yes=auto_yes, no_aur=no_aur, cancel_event=cancel_event,
                 prompter=prompter, config_path=config_path,
                 prompt_provider=prompt_provider, pkgbuild_reviewer=pkgbuild_reviewer,
+                config_stale_note=config_stale_note,
             )
             return result
     except BaseException as exc:
@@ -240,6 +243,7 @@ def _run_pipeline_impl(
     config_path: Path | None = None,
     prompt_provider: PromptProvider | None = None,
     pkgbuild_reviewer: PkgbuildReviewer | None = None,
+    config_stale_note: str | None = None,
 ) -> PipelineResult:
     result = PipelineResult()
     hooks = HookRunner(cfg.hooks, bus)
@@ -269,7 +273,9 @@ def _run_pipeline_impl(
         return result
 
     # ── Pre-flight ──────────────────────────────────────────────────────────
-    preflight = gates_phase.preflight_checks(cfg, bus)
+    preflight = gates_phase.preflight_checks(
+        cfg, bus, config_stale_note=config_stale_note
+    )
     if gates_phase.any_fail(preflight):
         result.preflight_failed = True
         result.aborted_reason = "pre-flight failed"
@@ -381,17 +387,59 @@ def _run_pipeline_impl(
             for p in medium:
                 bus.emit_log("risk", f"  {p.name:36s} {p.old_version} -> {p.new_version}")
 
-        # Transaction preview (audit C3).
+        # Transaction preview (audit C3) + conflict probe (v0.5.2).
+        probe_blocked: risk_phase.PreviewOutcome | None = None
         try:
-            preview = risk_phase.preview_transaction(bus)
-            if preview.replacements:
+            outcome = risk_phase.preview_transaction(bus, cfg)
+            if outcome.preview.replacements:
                 bus.emit_log(
                     "risk",
-                    f"NOTE: pacman would perform {len(preview.replacements)} package replacement(s); "
-                    "see lines above. --noconfirm defaults these to 'No' — manual run may be safer.",
+                    f"NOTE: pacman would perform {len(outcome.preview.replacements)} package replacement(s); "
+                    "see lines above. --noconfirm ACCEPTS replacements (their prompt defaults to Yes).",
                 )
+            if outcome.probe.status in ("blocked", "failed"):
+                # blocked = removal-conflict pairs named; failed = the
+                # prepare failed for another reason (dep break) — both mean
+                # `-Syu --noconfirm` cannot succeed.
+                probe_blocked = outcome
         except Exception as e:  # noqa: BLE001 — defensive; preview is informational
             log.warning("transaction preview failed: %s", e)
+
+        # A probe-confirmed conflict means `pacman -Syu --noconfirm` WILL fail
+        # at prepare. When nobody can answer the removal prompt (auto mode, or
+        # noconfirm with no interactive provider), abort now — before the
+        # update's -Sy syncs the system DB into the partial-upgrade-prone
+        # state the failed run would leave behind. Mirrors the HIGH+auto gate.
+        if probe_blocked is not None and mode is not Mode.DRY_RUN and (
+            mode is Mode.AUTO
+            or (cfg.pacman.noconfirm and prompt_provider is None)
+        ):
+            # Dry-run is exempt: it mutates nothing and is exactly the run a
+            # user reaches for to INSPECT a reported conflict.
+            if probe_blocked.probe.conflicts:
+                names = ", ".join(
+                    f"{new} conflicts with {old}"
+                    for new, old in probe_blocked.probe.conflicts
+                )
+                reason = f"package conflict requires a decision: {names}"
+            else:
+                first = probe_blocked.probe.detail[0] if probe_blocked.probe.detail else "see risk log"
+                reason = f"transaction cannot prepare: {first}"
+            bus.emit_log(
+                "pipeline",
+                f"{reason} — `pacman -Syu --noconfirm` would fail and no one "
+                "can answer in this mode; aborting before the update.",
+            )
+            result.aborted_reason = reason
+            result.summary = derive_result(
+                preflight_failed=True,
+                update_exit_code=None,
+                pending=pending,
+                verify=None,
+                pacnew_count=0,
+                aborted=True,
+            )
+            return result
 
         if mode is Mode.DRY_RUN:
             # Surface AUR pending for visibility — does not run the AUR phase.
@@ -465,10 +513,22 @@ def _run_pipeline_impl(
             ignore=list(result.deselected_packages),
             cancel_event=cancel_event,
             prompt_provider=prompt_provider,
+            # The conflict retry asks the user — only meaningful when someone
+            # is there to answer: interactive mode with a wired provider.
+            # --auto and headless runs fail fast with the full diagnosis.
+            allow_conflict_retry=(
+                mode is Mode.INTERACTIVE and prompt_provider is not None
+            ),
         )
         result.update_exit_code = outcome.exit_code
         result.update_error_lines = outcome.error_lines
         if outcome.exit_code != 0:
+            if _cancelled():
+                # The non-zero exit came from the user's own cancel (Cancel
+                # button / Ctrl-C into the PTY) — record it as such instead
+                # of a bare UPDATE_FAILED with no reason. (Typing "n" at the
+                # retry prompt is a DECLINE, not a cancel: no reason is set.)
+                result.aborted_reason = "cancelled by user"
             # Honesty on failure (v0.4.18): a failed -Syu may still have
             # installed packages and dropped .pacnew files before dying, so
             # the pacnew scan still runs. The error excerpt travels in the
@@ -521,6 +581,14 @@ def _run_pipeline_impl(
     if cfg.verify.enabled:
         verify = verify_phase.run_verify(cfg, snapshot, bus, config_path=config_path)
         result.verify = verify
+        # Auto-prune persists a [services] rewrite to the config file; flag
+        # it so the GUI reloads instead of keeping the stale in-memory cfg
+        # (v0.5.2 #6a — previously only the aur.skip reset set this, and the
+        # staleness WARN would fire on archward's own write).
+        if verify is not None and any(
+            c.name == "auto-prune" and c.status.value == "pass" for c in verify.checks
+        ):
+            result.config_rewritten = True
     else:
         result.verify = None
 

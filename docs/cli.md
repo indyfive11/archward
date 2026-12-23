@@ -552,7 +552,7 @@ archward pacnew apply <path> --strategy=keep_ours|take_new|edit|leave
 | Strategy | Effect |
 |---|---|
 | `keep_ours` | Delete the `.pacnew`, keep the live file as-is. A copy of the discarded `.pacnew` is parked in `~/.local/state/archward/pacnew_trash/` first (v0.4.18), so this can be undone. |
-| `take_new` | Replace the live file with the `.pacnew`, preserving the live file's ownership + mode (per the v0.4.1 atomic-apply fix; partial chown/chmod failure restores from a backup). |
+| `take_new` | Replace the live file with the `.pacnew`, preserving the live file's ownership + mode. v0.5.2: the swap is atomic (`cp`/`rm`/`ln` only — verbs commonly present in per-command NOPASSWD allowlists, unlike the old `mv`/`chown`); a `.pre-archward.bak` backup is kept, and a failure at any step restores it. Symlinked originals (e.g. `/etc/resolv.conf`) are refused — resolve those by hand. |
 | `edit` | Open both files via `sudoedit` with `$VISUAL` / `$EDITOR` (v0.4.18 — the editor runs unprivileged, the write-back is elevated). |
 | `leave` | No-op (skip this file). |
 

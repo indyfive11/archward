@@ -27,6 +27,18 @@ from archward.pipeline.risk import ClassifiedPending
 from archward.pipeline.update_official import OfficialUpdateOutcome
 
 
+
+def _stub_preview_outcome(bus, cfg=None):
+    """Real-shaped PreviewOutcome stub (v0.5.2): the old bare-object stub
+    raised AttributeError inside the pipeline's defensive except, silently
+    skipping the preview path in every test that used it."""
+    from archward.pacman.query import ConflictProbe, TransactionPreview
+    from archward.pipeline.risk import PreviewOutcome
+    return PreviewOutcome(
+        preview=TransactionPreview(package_count=0, replacements=(), conflicts=(), raw=""),
+        probe=ConflictProbe(status="skip", reason="test stub"),
+    )
+
 @pytest.fixture(autouse=True)
 def _tmp_state(tmp_path, monkeypatch):
     monkeypatch.setattr(paths_mod, "state_dir", lambda: tmp_path)
@@ -80,13 +92,13 @@ def _wire(monkeypatch, *, pending: ClassifiedPending,
         bus.emit_result(Phase.SNAPSHOT, "Snapshot complete", PhaseStatus.PASS)
         return _Snapshot()
 
-    monkeypatch.setattr(pl.gates_phase, "preflight_checks", lambda cfg, bus: [])
+    monkeypatch.setattr(pl.gates_phase, "preflight_checks", lambda cfg, bus, **kw: [])
     monkeypatch.setattr(pl.snapshot_phase, "take_snapshot", _take_snapshot)
     monkeypatch.setattr(pl.gates_phase, "run_gates", lambda cfg, snap, bus: [])
     monkeypatch.setattr(pl.risk_phase, "classify_pending", lambda cfg, bus: pending)
     monkeypatch.setattr(
         pl.risk_phase, "preview_transaction",
-        lambda bus: type("P", (), {"replacements": []})(),
+        _stub_preview_outcome,
     )
     monkeypatch.setattr(
         pl.update_official, "run_official_update",

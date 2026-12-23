@@ -21,7 +21,9 @@ PHASE_PREFLIGHT = "preflight"
 PHASE_GATES = "gates"
 
 
-def preflight_checks(cfg: ConfigModel, bus: EventBus) -> list[GateResult]:
+def preflight_checks(
+    cfg: ConfigModel, bus: EventBus, config_stale_note: str | None = None
+) -> list[GateResult]:
     """Pre-flight: pacman db.lck + rollback-cache safety.
 
     (Single-instance lock is handled in app.py.)
@@ -213,6 +215,22 @@ def preflight_checks(cfg: ConfigModel, bus: EventBus) -> list[GateResult]:
                 )
         except Exception as e:  # noqa: BLE001
             log.debug("aur-quarantine preflight note failed: %s", e)
+
+    if config_stale_note:
+        # v0.5.2 (#6a): the front-end detected the config file changed on
+        # disk after it was loaded — this run uses the OLD settings. An
+        # overridable WARN gate gives the interactive user a bail-out, and
+        # landing here (not appended after) keeps it in the Gates view
+        # payload and the preflight rail like every other gate.
+        bus.emit_log(PHASE_PREFLIGHT, f"WARN config-staleness: {config_stale_note}")
+        results.append(
+            GateResult(
+                name="config-staleness",
+                status=GateStatus.WARN,
+                message=config_stale_note,
+                can_override=True,
+            )
+        )
 
     bus.emit_result(
         PHASE_PREFLIGHT,

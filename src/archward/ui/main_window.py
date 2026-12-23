@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from archward.app import build_config, build_sudo_strategy
+from archward.config.staleness import config_stamp, is_stale
 from archward.events import (
     EventBus,
     GateResultsPayload,
@@ -177,6 +178,7 @@ class PipelineWorker(QThread):
         config_path: Path | None = None,
         prompt_provider=None,
         pkgbuild_reviewer=None,
+        config_stale_note: str | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -189,6 +191,7 @@ class PipelineWorker(QThread):
         self.config_path = config_path
         self.prompt_provider = prompt_provider
         self.pkgbuild_reviewer = pkgbuild_reviewer
+        self.config_stale_note = config_stale_note
         self.cancel_event = threading.Event()
         self.result: PipelineResult | None = None
 
@@ -205,6 +208,7 @@ class PipelineWorker(QThread):
                 config_path=self.config_path,
                 prompt_provider=self.prompt_provider,
                 pkgbuild_reviewer=self.pkgbuild_reviewer,
+                config_stale_note=self.config_stale_note,
             )
         except Exception:  # noqa: BLE001
             log.exception("pipeline raised; emitting None result")
@@ -233,7 +237,14 @@ class MainWindow(QMainWindow):
             set_last_used_profile_path(config_path)
 
         # ── State ──────────────────────────────────────────────────────────
+        # Stale-config detection (#6a): fingerprint the file BEFORE loading —
+        # a write racing the load then reads as stale (false WARN beats a
+        # silent stale run). First run: the loader writes defaults, so a
+        # None stamp is re-taken after the load.
+        self._cfg_stamp = config_stamp(self._effective_config_path())
         self.cfg = build_config(config_path)
+        if self._cfg_stamp is None:
+            self._cfg_stamp = config_stamp(self._effective_config_path())
         setup_logging(self.cfg.general.log_dir, keep_logs=self.cfg.general.keep_logs)
         self.bus: EventBus | None = None
         self.bridge: QtEventBridge | None = None
@@ -541,6 +552,12 @@ class MainWindow(QMainWindow):
         # PacnewView's per-row actions need access to sudo + bus.
         self._views["pacnew"].set_context(self.strategy, self.bus)
 
+        stale_note = None
+        if is_stale(self._effective_config_path(), self._cfg_stamp):
+            stale_note = (
+                "config.toml changed on disk after it was loaded — this run "
+                "uses the OLD settings; restart archward to pick up the file"
+            )
         self.worker = PipelineWorker(
             self.cfg,
             self.strategy,
@@ -548,6 +565,7 @@ class MainWindow(QMainWindow):
             mode,
             self.prompter,
             config_path=self.config_path,
+            config_stale_note=stale_note,
             prompt_provider=self.update_prompter.prompt if self.update_prompter else None,
             pkgbuild_reviewer=self.pkgbuild_prompter,
             parent=self,
@@ -558,6 +576,11 @@ class MainWindow(QMainWindow):
         self.worker.finished.connect(self.worker.deleteLater)
         self.worker.start()
         self._paint_heartbeat.start()
+
+    def _effective_config_path(self):
+        """The file self.cfg was built from (None profile = default path)."""
+        from archward.config.loader import default_config_path
+        return self.config_path if self.config_path is not None else default_config_path()
 
     def _reset_views(self) -> None:
         self._rail.reset()
@@ -667,7 +690,9 @@ class MainWindow(QMainWindow):
                 self._views["risk"].set_check_error(p.check_error)
         elif isinstance(p, TransactionPreviewPayload):
             self._views["risk"].set_preview_banner(
-                p.replacement_count, p.conflict_count
+                p.replacement_count, p.conflict_count,
+                probe_conflicts=p.probe_conflicts,
+                probe_failed_reason=p.probe_failed_reason,
             )
         elif isinstance(p, PacnewFilesPayload):
             self._views["pacnew"].set_files(list(p.files))
@@ -702,6 +727,7 @@ class MainWindow(QMainWindow):
             from archward.config.loader import load_config
             try:
                 self.cfg = load_config(self.config_path)
+                self._cfg_stamp = config_stamp(self._effective_config_path())
             except Exception:  # noqa: BLE001 — keep the in-memory cfg on parse failure
                 log.exception("could not reload config after pipeline rewrite")
         if result.summary:
@@ -800,6 +826,19 @@ class MainWindow(QMainWindow):
         if self._run_state is not RunState.IDLE:
             self._status.showMessage("Pipeline running — close it before editing preferences.")
             return
+        if is_stale(self._effective_config_path(), self._cfg_stamp):
+            from PySide6.QtWidgets import QMessageBox
+            ans = QMessageBox.warning(
+                self,
+                "Config changed on disk",
+                "The config file changed on disk after archward loaded it.\n"
+                "Preferences shows the OLD in-memory settings — saving would "
+                "overwrite the newer file.\n\nOpen anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
         dlg = PreferencesDialog(self.cfg, config_path=self.config_path, parent=self)
         dlg.config_saved.connect(self._on_config_saved)
         # Profile-switch handler needs the dialog reference so it can call
@@ -813,6 +852,7 @@ class MainWindow(QMainWindow):
     def _on_config_saved(self, new_cfg: ConfigModel) -> None:
         """Reload state from the freshly-saved config."""
         self.cfg = new_cfg
+        self._cfg_stamp = config_stamp(self._effective_config_path())
         # Privilege/askpass may have changed → rebuild the sudo strategy.
         self.strategy = build_sudo_strategy(self.cfg)
         # Ensure new snapshot/log dirs exist before re-routing logs to them.
@@ -835,7 +875,10 @@ class MainWindow(QMainWindow):
             self._status.showMessage("Pipeline running — cannot switch profile.")
             return
         self.config_path = new_path
+        self._cfg_stamp = config_stamp(self._effective_config_path())
         self.cfg = build_config(new_path)
+        if self._cfg_stamp is None:
+            self._cfg_stamp = config_stamp(self._effective_config_path())
         self.strategy = build_sudo_strategy(self.cfg)
         setup_logging(self.cfg.general.log_dir, keep_logs=self.cfg.general.keep_logs)
         if new_path is not None:

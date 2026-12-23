@@ -26,6 +26,18 @@ from archward.pipeline.risk import ClassifiedPending
 from archward.pipeline.update_official import OfficialUpdateOutcome
 
 
+
+def _stub_preview_outcome(bus, cfg=None):
+    """Real-shaped PreviewOutcome stub (v0.5.2): the old bare-object stub
+    raised AttributeError inside the pipeline's defensive except, silently
+    skipping the preview path in every test that used it."""
+    from archward.pacman.query import ConflictProbe, TransactionPreview
+    from archward.pipeline.risk import PreviewOutcome
+    return PreviewOutcome(
+        preview=TransactionPreview(package_count=0, replacements=(), conflicts=(), raw=""),
+        probe=ConflictProbe(status="skip", reason="test stub"),
+    )
+
 @pytest.fixture(autouse=True)
 def _tmp_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(paths_mod, "state_dir", lambda: tmp_path)
@@ -80,13 +92,13 @@ def _wire(monkeypatch, rec: _Recorder, *, pending: ClassifiedPending,
         rec.snapshots_taken.append(snapshot_id)
         return _Snapshot()
 
-    monkeypatch.setattr(pl.gates_phase, "preflight_checks", lambda cfg, bus: [])
+    monkeypatch.setattr(pl.gates_phase, "preflight_checks", lambda cfg, bus, **kw: [])
     monkeypatch.setattr(pl.snapshot_phase, "take_snapshot", _take_snapshot)
     monkeypatch.setattr(pl.gates_phase, "run_gates", lambda cfg, snap, bus: [])
     monkeypatch.setattr(pl.risk_phase, "classify_pending", lambda cfg, bus: pending)
     monkeypatch.setattr(
         pl.risk_phase, "preview_transaction",
-        lambda bus: type("P", (), {"replacements": []})(),
+        _stub_preview_outcome,
     )
 
     def _official(cfg, strategy, bus, *, ignore=None, **kw):
@@ -263,3 +275,69 @@ def test_retention_runs_on_completed_pipeline(monkeypatch) -> None:
           verify_result=_clean_verify())
     _run(default_config(), pl.Mode.INTERACTIVE)
     assert rec.calls.count("retention") == 1
+
+
+# ── v0.5.2: probe-confirmed conflict gating ─────────────────────────────────
+
+
+def _probe_blocked_outcome():
+    from archward.pacman.query import ConflictProbe, TransactionPreview
+    from archward.pipeline.risk import PreviewOutcome
+
+    return PreviewOutcome(
+        preview=TransactionPreview(package_count=1, replacements=(), conflicts=(), raw=""),
+        probe=ConflictProbe(
+            status="blocked",
+            conflicts=(("plasma-workspace", "plasma-x11-session"),),
+            detail=(":: plasma-workspace and plasma-x11-session are in conflict",),
+        ),
+    )
+
+
+def test_auto_mode_aborts_on_probe_conflict(monkeypatch) -> None:
+    """AUTO + probe-confirmed conflict: abort BEFORE the update (before its
+    -Sy syncs the system DB into the partial-upgrade-prone state)."""
+    rec = _Recorder()
+    _wire(monkeypatch, rec, pending=_pending(("zlib", RiskLevel.LOW)))
+    monkeypatch.setattr(
+        pl.risk_phase, "preview_transaction", lambda bus, cfg=None: _probe_blocked_outcome()
+    )
+    result = _run(default_config(), pl.Mode.AUTO)
+    assert result.summary.tag == "RESULT:ABORTED"
+    assert "conflict" in (result.aborted_reason or "")
+    assert "official" not in rec.calls
+
+
+def test_dry_run_reports_but_never_aborts_on_probe_conflict(monkeypatch) -> None:
+    """Dry-run mutates nothing and is exactly how a user inspects a conflict
+    — it must complete normally (v0.5.2 bug hunt: it aborted)."""
+    rec = _Recorder()
+    _wire(monkeypatch, rec, pending=_pending(("zlib", RiskLevel.LOW)))
+    monkeypatch.setattr(
+        pl.risk_phase, "preview_transaction", lambda bus, cfg=None: _probe_blocked_outcome()
+    )
+    result = _run(default_config(), pl.Mode.DRY_RUN)
+    assert result.summary.tag != "RESULT:ABORTED"
+    assert result.aborted_reason is None
+    assert "official" not in rec.calls  # dry-run never updates anyway
+
+
+def test_interactive_with_provider_proceeds_past_probe_conflict(monkeypatch) -> None:
+    """Interactive runs with a prompt surface proceed — the conflict is
+    handled by the update phase's retry-and-ask."""
+    rec = _Recorder()
+    _wire(monkeypatch, rec, pending=_pending(("zlib", RiskLevel.LOW)))
+    monkeypatch.setattr(
+        pl.risk_phase, "preview_transaction", lambda bus, cfg=None: _probe_blocked_outcome()
+    )
+    result = pl.run_pipeline(
+        default_config(),
+        _Strategy(),
+        EventBus(),
+        pl.Mode.INTERACTIVE,
+        cancel_event=threading.Event(),
+        prompter=pl.AutoYesPrompter(),
+        prompt_provider=lambda line, kind: "y",
+    )
+    assert result.aborted_reason is None
+    assert "official" in rec.calls

@@ -49,9 +49,16 @@ log = logging.getLogger(__name__)
 _PACMAN_OUTPUT_FLAGS = ("--noprogressbar", "--color=never")
 
 
-def pacman_argv(extra: list[str], noconfirm: bool, ignore: list[str]) -> list[str]:
-    """Construct the pacman argv for an update. Does NOT include sudo prefix."""
-    argv = ["pacman", "-Syu", *_PACMAN_OUTPUT_FLAGS]
+def pacman_argv(
+    extra: list[str], noconfirm: bool, ignore: list[str], *, refresh: bool = True
+) -> list[str]:
+    """Construct the pacman argv for an update. Does NOT include sudo prefix.
+
+    `refresh=False` builds `-Su` (no database sync) — used by the v0.5.2
+    conflict retry, where the failed run's `-Sy` already synced and a second
+    sync could swap the transaction under the user mid-decision.
+    """
+    argv = ["pacman", "-Syu" if refresh else "-Su", *_PACMAN_OUTPUT_FLAGS]
     if noconfirm:
         argv.append("--noconfirm")
     for pkg in ignore:
@@ -309,6 +316,13 @@ def _run_pty(
                 except Exception:  # noqa: BLE001 — provider must never crash the runner
                     log.exception("prompt_provider raised; treating as cancel")
                     response = ""
+                if response == "" and kind is PromptKind.FREE:
+                    # Empty answer to a FREE prompt = accept its default
+                    # (e.g. pacman's "Enter a selection (default=all)") —
+                    # a bare newline. Treating it as cancel turned Enter
+                    # into an update abort (v0.5.2 fix); a deliberate GUI
+                    # cancel also sets cancel_event, which still interrupts.
+                    response = "\n"
                 if response == "":
                     # The buffer is deliberately NOT cleared: if the interrupt
                     # doesn't take the child down, the pending prompt text must

@@ -36,7 +36,8 @@ def cmd_risk(args, config_path: Path | None) -> int:
                 reason = f"  ({u.reason})" if u.reason else ""
                 print(f"  {u.name:<30} {u.old_version} → {u.new_version}{reason}")
 
-        preview = preview_transaction(bus)
+        outcome = preview_transaction(bus, cfg)
+        preview = outcome.preview
         if preview.replacements:
             print("\nreplacements:")
             for old, new in preview.replacements:
@@ -45,6 +46,18 @@ def cmd_risk(args, config_path: Path | None) -> int:
             print("\nconflicts/warnings:")
             for c in preview.conflicts:
                 print(f"  {c}")
+        if outcome.probe.status == "blocked":
+            print("\nPACKAGE CONFLICTS (the update will fail under --noconfirm):")
+            for new_pkg, other in outcome.probe.conflicts:
+                print(f"  {new_pkg} conflicts with {other} — pacman will ask to remove it")
+            for ln in outcome.probe.detail:
+                print(f"    {ln}")
+        elif outcome.probe.status == "failed":
+            print(f"\nTRANSACTION CANNOT PREPARE: {outcome.probe.reason}")
+            for ln in outcome.probe.detail:
+                print(f"    {ln}")
+        elif outcome.probe.status == "skip":
+            print(f"\n(conflict probe skipped: {outcome.probe.reason})")
 
     if not getattr(args, "no_aur", False) and cfg.aur.enabled:
         from archward.aur.helper import discover

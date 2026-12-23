@@ -141,28 +141,83 @@ def classify_pending(cfg: ConfigModel, bus: EventBus) -> ClassifiedPending:
     return ClassifiedPending(updates=classified)
 
 
-def preview_transaction(bus: EventBus) -> pq.TransactionPreview:
-    """Audit C3: surface what `pacman -Syu --noconfirm` would silently decide."""
+@dataclass(frozen=True)
+class PreviewOutcome:
+    """The `-Sup` preview plus the fakeroot conflict probe (v0.5.2)."""
+
+    preview: pq.TransactionPreview
+    probe: pq.ConflictProbe
+
+
+def preview_transaction(bus: EventBus, cfg: ConfigModel | None = None) -> PreviewOutcome:
+    """Audit C3: surface what `pacman -Syu --noconfirm` would silently decide.
+
+    v0.5.2: `-Sup` structurally cannot see removal-requiring conflicts
+    (--print skips the conflict check — proven live, EM 2026-10-30), so a
+    fakeroot dry-prepare probe covers that class. A probe-confirmed conflict
+    flips this phase to WARN: the update WILL fail under --noconfirm. The
+    `-Sup` warning lines stay informational (PASS) as before.
+    """
     preview = pq.preview_transaction()
     bus.emit_log(PHASE, f"Transaction preview: {preview.package_count} packages")
     if preview.replacements:
         for old, new in preview.replacements:
-            bus.emit_log(PHASE, f"  WILL REPLACE: {old} -> {new}")
+            bus.emit_log(PHASE, f"  WILL REPLACE: {old} -> {new} (--noconfirm accepts replacements)")
     if preview.conflicts:
         for c in preview.conflicts:
             bus.emit_log(PHASE, f"  ALERT: {c}")
 
-    # Status pinned PASS even with replacements/conflicts present — the
-    # preview is informational; the WARN surface is the risk log lines.
+    probe = pq.probe_conflicts(
+        extra_args=tuple(cfg.pacman.extra_args) if cfg is not None else ()
+    )
+    status = PhaseStatus.PASS
+    approx = (
+        f" (probe approximate: {len(preview.replacements)} replacement(s) "
+        "declined in probe)" if preview.replacements else ""
+    )
+    if probe.status == "blocked":
+        status = PhaseStatus.WARN
+        for new_pkg, other in probe.conflicts:
+            bus.emit_log(
+                PHASE,
+                f"  CONFLICT: {new_pkg} conflicts with {other} — pacman will "
+                "ask to remove it; --noconfirm answers No and the update fails",
+            )
+        for ln in probe.detail:
+            bus.emit_log(PHASE, f"    {ln}")
+        message = (
+            f"preview: {preview.package_count} packages — "
+            f"{len(probe.conflicts)} package conflict(s) need a removal decision"
+            f"{approx}"
+        )
+    elif probe.status == "failed":
+        status = PhaseStatus.WARN
+        for ln in probe.detail:
+            bus.emit_log(PHASE, f"    {ln}")
+        message = (
+            f"preview: {preview.package_count} packages — transaction cannot "
+            f"prepare: {probe.reason}{approx}"
+        )
+    else:
+        if probe.status == "skip":
+            bus.emit_log(PHASE, f"conflict probe skipped ({probe.reason})")
+        message = (
+            f"preview: {preview.package_count} packages, "
+            f"{len(preview.replacements)} replacements, {len(preview.conflicts)} alerts"
+        )
+
     bus.emit_result(
         PHASE,
-        f"preview: {preview.package_count} packages, "
-        f"{len(preview.replacements)} replacements, {len(preview.conflicts)} alerts",
-        PhaseStatus.PASS,
+        message,
+        status,
         payload=TransactionPreviewPayload(
             package_count=preview.package_count,
             replacement_count=len(preview.replacements),
             conflict_count=len(preview.conflicts),
+            probe_conflicts=tuple(
+                f"{a} conflicts with {b}" for a, b in probe.conflicts
+            ),
+            probe_failed_reason=probe.reason if probe.status == "failed" else None,
         ),
     )
-    return preview
+    return PreviewOutcome(preview=preview, probe=probe)

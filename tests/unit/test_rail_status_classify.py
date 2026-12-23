@@ -132,8 +132,10 @@ def test_risk_clean_check_is_pass(monkeypatch) -> None:
 
 
 def test_risk_preview_pinned_pass_even_with_replacements(monkeypatch) -> None:
-    """Preview is informational — replacements/conflicts must not flip the
-    rail (pre-v0.5 parity)."""
+    """The -Sup preview stays informational — replacement/warning lines must
+    not flip the rail (pre-v0.5 parity). v0.5.2 DELIBERATELY narrowed this
+    pin: only a probe-CONFIRMED removal conflict flips to WARN (next test);
+    -Sup warnings alone still PASS."""
     from archward.pipeline import risk
 
     class _Preview:
@@ -142,6 +144,57 @@ def test_risk_preview_pinned_pass_even_with_replacements(monkeypatch) -> None:
         conflicts = ["conflict warning"]
 
     monkeypatch.setattr(risk.pq, "preview_transaction", lambda: _Preview())
+    # probe is stubbed to SKIP by the autouse conftest fixture
+    bus = RecordingBus()
+    risk.preview_transaction(bus)
+    assert bus.last().status is PhaseStatus.PASS
+
+
+def test_risk_preview_warns_on_probe_confirmed_conflict(monkeypatch) -> None:
+    """A probe-confirmed removal conflict (the class -Sup cannot see — EM
+    incident 2026-10-30) flips the risk phase to WARN and names the pair."""
+    from archward.pacman.query import ConflictProbe
+    from archward.pipeline import risk
+
+    class _Preview:
+        package_count = 335
+        replacements = []
+        conflicts = []
+
+    monkeypatch.setattr(risk.pq, "preview_transaction", lambda: _Preview())
+    monkeypatch.setattr(
+        risk.pq,
+        "probe_conflicts",
+        lambda extra_args=(): ConflictProbe(
+            status="blocked",
+            conflicts=(("plasma-workspace", "plasma-x11-session"),),
+            detail=(":: plasma-workspace-6.8.2-1.1 and plasma-x11-session-6.7.5-3.1 are in conflict",),
+        ),
+    )
+    bus = RecordingBus()
+    outcome = risk.preview_transaction(bus)
+    assert bus.last().status is PhaseStatus.WARN
+    assert "removal decision" in bus.last().message
+    assert outcome.probe.status == "blocked"
+
+
+def test_risk_preview_probe_skip_stays_pass(monkeypatch) -> None:
+    """A probe SKIP (fakeroot missing, db missing, timeout) is surfaced in
+    the log but never flips the phase — a skip is not evidence either way."""
+    from archward.pacman.query import ConflictProbe
+    from archward.pipeline import risk
+
+    class _Preview:
+        package_count = 3
+        replacements = []
+        conflicts = []
+
+    monkeypatch.setattr(risk.pq, "preview_transaction", lambda: _Preview())
+    monkeypatch.setattr(
+        risk.pq,
+        "probe_conflicts",
+        lambda extra_args=(): ConflictProbe(status="skip", reason="fakeroot not installed"),
+    )
     bus = RecordingBus()
     risk.preview_transaction(bus)
     assert bus.last().status is PhaseStatus.PASS

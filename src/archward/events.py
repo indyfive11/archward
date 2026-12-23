@@ -81,11 +81,18 @@ class RiskPendingPayload(EventPayload):
 
 
 class TransactionPreviewPayload(EventPayload):
-    """risk — pacman -Sup preview counts for the Risk view banner."""
+    """risk — pacman -Sup preview counts for the Risk view banner.
+
+    probe_conflicts (v0.5.2): "new conflicts with other" strings from the
+    fakeroot dry-prepare probe — the class -Sup cannot see. Empty on clean,
+    skip, and failed probes (failed surfaces via probe_failed_reason).
+    """
 
     package_count: int
     replacement_count: int
     conflict_count: int
+    probe_conflicts: tuple[str, ...] = ()
+    probe_failed_reason: str | None = None
 
 
 class PacnewFilesPayload(EventPayload):

@@ -139,7 +139,31 @@ class RiskView(QWidget):
             self._tree.addTopLevelItem(group)
         self._tree.expandAll()
 
-    def set_preview_banner(self, replacement_count: int, conflict_count: int) -> None:
+    def set_preview_banner(
+        self,
+        replacement_count: int,
+        conflict_count: int,
+        probe_conflicts: tuple[str, ...] = (),
+        probe_failed_reason: str | None = None,
+    ) -> None:
+        # A probe-confirmed conflict or prepare failure is the headline — it
+        # means the update WILL fail under --noconfirm (v0.5.2; the EM
+        # 2026-10-30 incident showed "0 alerts" on a doomed transaction).
+        if probe_conflicts:
+            self._preview_banner.setText(
+                "CONFLICT: " + "; ".join(probe_conflicts) + " — pacman must "
+                "remove a package to proceed and will ask; under --noconfirm "
+                "the update FAILS. Resolve first or run with prompts enabled."
+            )
+            self._preview_banner.setVisible(True)
+            return
+        if probe_failed_reason:
+            self._preview_banner.setText(
+                f"TRANSACTION CANNOT PREPARE: {probe_failed_reason} — the "
+                "update will fail; see the risk log for details."
+            )
+            self._preview_banner.setVisible(True)
+            return
         if replacement_count == 0 and conflict_count == 0:
             self._preview_banner.setVisible(False)
             return
@@ -149,8 +173,8 @@ class RiskView(QWidget):
         if conflict_count:
             parts.append(f"{conflict_count} conflict warning(s)")
         self._preview_banner.setText(
-            "NOTE: " + ", ".join(parts) + ". --noconfirm defaults these to 'No' — "
-            "review the log and consider running pacman manually if anything looks off."
+            "NOTE: " + ", ".join(parts) + ". --noconfirm ACCEPTS replacements "
+            "(prompt defaults to Yes) — review the log if anything looks off."
         )
         self._preview_banner.setVisible(True)
 

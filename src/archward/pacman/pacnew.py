@@ -174,95 +174,123 @@ def apply_action(pacnew: PacnewFile, action: PacnewAction, strategy: SudoStrateg
 
 
 def _apply_take_new(pacnew: PacnewFile, strategy: SudoStrategy) -> None:
-    """Replace the original with the .pacnew, preserving original ownership and mode.
+    """Replace the original with the .pacnew, preserving ownership and mode,
+    atomically, using only commonly-NOPASSWD verbs (cp, rm, ln).
 
-    Per audit C1: a naive `mv` inherits the .pacnew's perms (typically 644 root:root),
-    which would silently downgrade hardened 600 files.
+    v0.5.2 rewrite. The old chain (`mv` + `chown` + `chmod`) failed on
+    NOPASSWD boxes — `mv`/`chown` are rarely allowlisted while `cp`/`rm`
+    are (EM incident 2026-09-09: "mv failed: sudo: no password was
+    provided") — and its unprivileged `orig.stat()` crashed on root-only
+    directories (/etc/sudoers.d). New chain:
 
-    v0.4.1 (F3): if chown or chmod fails AFTER the mv succeeded, restore
-    from the `.pre-archward.bak` backup. Without recovery, a partial
-    failure could leave a 600 file at 644 (exposing secrets) or with
-    wrong ownership. The backup preserves perms + ownership via `cp -a`,
-    so restoring it brings the original target back to the pre-op state.
+      1. cp -a  orig -> orig.pre-archward.bak   (recovery point, as before)
+      2. cp -aL orig -> orig.archward-new       (temp in the same dir keeps
+         the original's owner/mode/xattrs; -L dereferences; any stale temp
+         from an earlier partial run is removed first — it may hard-link the
+         live file, and cp refuses "same file")
+      3. cp     pacnew -> orig.archward-new     (content into the temp;
+         attributes stay — cp truncates the existing inode)
+      4. ln -fT orig.archward-new orig          (GNU ln -f links to a temp
+         name then renameat()s over the target: the LIVE file changes
+         atomically — never a truncation window, unlike cp-over-live, which
+         could leave /etc/sudoers half-written on a crash. On failure the
+         live file is UNTOUCHED and the .pacnew still exists: nothing is
+         restored, nothing lost)
+      5. rm -f  pacnew                          (only after a successful
+         swap — removing it earlier made the temp the ONLY copy of the new
+         content, which the old failure path then deleted)
+      6. rm -f  orig.archward-new               (drop the extra hard link; a
+         failure leaves a harmless stray, named in the error)
+
+    Symlinked originals are refused up front: both mv (replaces the link —
+    broke /etc/resolv.conf's stub-resolve management) and cp (writes through
+    the link AND quietly turns the `cp -a` backup into a link at the new
+    content, destroying the recovery point) are wrong there — resolve those
+    by hand.
     """
     from archward.pacman.runner import run_capture  # local import to avoid cycle
 
     orig = pacnew.original_path
     new = pacnew.path
 
-    # Stat the original BEFORE modifying anything so we can restore ownership/mode.
     try:
-        st = orig.stat()
-    except FileNotFoundError:
-        # No original to preserve perms from — just move the .pacnew into place.
-        code, _, err = run_capture(["mv", str(new), str(orig)], strategy=strategy)
-        if code != 0:
-            raise RuntimeError(f"mv failed: {err.strip()}")
-        return
+        is_link = orig.is_symlink()
+    except OSError:
+        # Unreadable parent dir (root-only, e.g. /etc/sudoers.d): cannot
+        # lstat unprivileged. Proceed — a hidden symlink would be REPLACED
+        # by the atomic swap (the old mv semantic), and the privileged
+        # `cp -a` backup of the link itself stays valid. No silent loss.
+        is_link = False
+    if is_link:
+        raise RuntimeError(
+            f"{orig} is a symlink (-> {os.readlink(orig)}): take_new would "
+            "overwrite the link target or replace the link — resolve this "
+            "file manually."
+        )
 
     backup = orig.with_suffix(orig.suffix + ".pre-archward.bak")
-    # cp -a preserves perms, ownership, timestamps, xattrs.
+    temp = orig.with_suffix(orig.suffix + ".archward-new")
+
+    # 1. Recovery point. A "No such file" failure means no original exists —
+    # degrade to a plain copy-into-place (perms become the .pacnew's, as the
+    # old mv fallback did). The privileged cp doubles as the existence check:
+    # an unprivileged stat() cannot see into root-only directories.
     code, _, err = run_capture(["cp", "-a", str(orig), str(backup)], strategy=strategy)
     if code != 0:
+        if "No such file" in err:
+            code, _, err = run_capture(["cp", str(new), str(orig)], strategy=strategy)
+            if code != 0:
+                raise RuntimeError(f"cp (no original present) failed: {err.strip()}")
+            code, _, err = run_capture(["rm", "-f", str(new)], strategy=strategy)
+            if code != 0:
+                raise RuntimeError(f"rm of {new} failed: {err.strip()}")
+            return
         raise RuntimeError(f"cp -a (backup) failed: {err.strip()}")
 
-    code, _, err = run_capture(["mv", str(new), str(orig)], strategy=strategy)
+    # 2. Temp file carrying the original's attributes. A stale temp from an
+    # earlier partial run may hard-link the live file — cp refuses "same
+    # file" — so clear it first.
+    run_capture(["rm", "-f", str(temp)], strategy=strategy)
+    code, _, err = run_capture(["cp", "-aL", str(orig), str(temp)], strategy=strategy)
     if code != 0:
-        raise RuntimeError(f"mv failed: {err.strip()}")
+        raise RuntimeError(f"cp -aL (temp) failed: {err.strip()}")
 
-    # From here on, the .pacnew is gone (moved over the original) and the
-    # original's pre-op state lives in `backup`. Any failure restoring
-    # ownership/mode means the live file has wrong perms — recover by
-    # copying the backup back over the target.
-    code, _, err = run_capture(
-        ["chown", f"{st.st_uid}:{st.st_gid}", str(orig)], strategy=strategy
-    )
+    # 3. New content into the temp (attributes preserved by in-place truncate).
+    code, _, err = run_capture(["cp", str(new), str(temp)], strategy=strategy)
     if code != 0:
-        chown_err = err.strip()
-        recovered = _restore_from_backup(backup, orig, strategy)
-        if recovered:
-            raise RuntimeError(
-                f"chown failed: {chown_err}. "
-                f"Original restored from {backup} (perms + ownership unchanged)."
-            )
+        run_capture(["rm", "-f", str(temp)], strategy=strategy)
+        raise RuntimeError(f"cp (content into temp) failed: {err.strip()} — live file untouched")
+
+    # 4. Atomic swap. ln -fT renames over the target, so a FAILURE here means
+    # the live file was not touched at all — nothing to restore, and the
+    # .pacnew still exists for a retry (removing it before the swap made the
+    # temp the only copy of the new content, which the failure path then
+    # deleted — v0.5.2 bug-hunt finding).
+    code, _, err = run_capture(["ln", "-fT", str(temp), str(orig)], strategy=strategy)
+    if code != 0:
+        ln_err = err.strip()
+        run_capture(["rm", "-f", str(temp)], strategy=strategy)
         raise RuntimeError(
-            f"chown failed: {chown_err}. "
-            f"Recovery from {backup} ALSO FAILED — target file may have wrong "
-            f"ownership; restore manually from {backup}."
+            f"ln -fT (swap) failed: {ln_err} — live file untouched, "
+            f".pacnew kept, backup at {backup}."
         )
 
-    mode_str = format(st.st_mode & 0o7777, "o")
-    code, _, err = run_capture(["chmod", mode_str, str(orig)], strategy=strategy)
+    # 5. Drop the .pacnew — the new content is live now. A failure just
+    # leaves the .pacnew behind (it will be re-detected; harmless).
+    code, _, err = run_capture(["rm", "-f", str(new)], strategy=strategy)
     if code != 0:
-        chmod_err = err.strip()
-        recovered = _restore_from_backup(backup, orig, strategy)
-        if recovered:
-            raise RuntimeError(
-                f"chmod failed: {chmod_err}. "
-                f"Original restored from {backup} (perms + ownership unchanged)."
-            )
+        run_capture(["rm", "-f", str(temp)], strategy=strategy)
         raise RuntimeError(
-            f"chmod failed: {chmod_err}. "
-            f"Recovery from {backup} ALSO FAILED — target file may have wrong "
-            f"mode (potential perm downgrade); restore manually from {backup}."
+            f"applied, but could not remove {new}: {err.strip()} — it will "
+            "be re-detected as an unresolved .pacnew; remove it manually."
         )
 
-
-def _restore_from_backup(backup: Path, target: Path, strategy: SudoStrategy) -> bool:
-    """Copy `backup` back over `target` with `cp -a`. Returns True on success.
-
-    Used by `_apply_take_new` to recover from a partial chown/chmod failure
-    after the `mv` already moved the .pacnew into place.
-    """
-    from archward.pacman.runner import run_capture  # local import to avoid cycle
-
-    code, _, err = run_capture(
-        ["cp", "-a", str(backup), str(target)], strategy=strategy
-    )
+    # 6. Remove the temp name (orig now hard-links the same inode).
+    code, _, err = run_capture(["rm", "-f", str(temp)], strategy=strategy)
     if code != 0:
-        log.error(
-            "recovery cp -a %s %s failed: %s",
-            backup, target, err.strip(),
+        raise RuntimeError(
+            f"applied, but could not remove the temp link {temp}: {err.strip()} "
+            "— delete it manually (harmless leftover)."
         )
-        return False
-    return True
+
+
