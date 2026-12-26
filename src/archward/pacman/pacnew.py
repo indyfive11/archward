@@ -43,36 +43,29 @@ def find_pacnew_files(roots: tuple[Path, ...] = (Path("/etc"),), since_epoch: in
 
     found: list[Path] = []
     for root in roots:
-        cmd = ["sudo", "-n", "find", str(root), "-name", "*.pacnew"]
+        # find reports the change time itself: an unprivileged stat would fail
+        # for files in root-only directories that only sudo find can see.
+        args = ["find", str(root), "-name", "*.pacnew", "-printf", "%C@ %p\\n"]
         # -n on sudo so we don't spawn askpass for what is normally a NOPASSWD
         # operation; if the user lacks NOPASSWD, we fall back to a non-sudo find
         # which may produce permission-denied warnings but still picks up most files.
         try:
-            r = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=60)
+            r = subprocess.run(
+                ["sudo", "-n", *args], check=False, capture_output=True, text=True, timeout=60
+            )
             if r.returncode != 0:
                 # Fall back to unprivileged find.
-                r = subprocess.run(
-                    ["find", str(root), "-name", "*.pacnew"],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
+                r = subprocess.run(args, check=False, capture_output=True, text=True, timeout=60)
         except (FileNotFoundError, subprocess.TimeoutExpired) as e:
             log.error("pacnew scan error for %s: %s", root, e)
             continue
         for line in r.stdout.splitlines():
-            line = line.strip()
-            if not line:
+            ctime, sep, path = line.partition(" ")
+            if not sep:
                 continue
-            p = Path(line)
-            if since_epoch is not None and not include_all:
-                try:
-                    if p.stat().st_ctime <= since_epoch:
-                        continue
-                except OSError:
-                    continue
-            found.append(p)
+            if since_epoch is not None and not include_all and float(ctime) <= since_epoch:
+                continue
+            found.append(Path(path))
     return sorted(set(found))
 
 
