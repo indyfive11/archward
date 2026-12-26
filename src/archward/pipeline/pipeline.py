@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from archward.config.loader import default_config_path
 from archward.events import EventBus, PhaseStatus
 from archward.models.aur import AurResult
 from archward.models.config import ConfigModel
@@ -579,7 +580,11 @@ def _run_pipeline_impl(
 
     # ── Verify ──────────────────────────────────────────────────────────────
     if cfg.verify.enabled:
-        verify = verify_phase.run_verify(cfg, snapshot, bus, config_path=config_path)
+        # run_verify writes only to a path it is handed, so "no --profile"
+        # has to be resolved to the default file here for auto-prune to run.
+        verify = verify_phase.run_verify(
+            cfg, snapshot, bus, config_path=config_path or default_config_path()
+        )
         result.verify = verify
         # Auto-prune persists a [services] rewrite to the config file; flag
         # it so the GUI reloads instead of keeping the stale in-memory cfg

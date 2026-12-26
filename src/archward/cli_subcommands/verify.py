@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 from archward.app import build_config, build_sudo_strategy
+from archward.config.loader import default_config_path
 from archward.events import EventBus
 from archward.pipeline.report import derive_result
 from archward.pipeline.snapshot import (
@@ -99,7 +100,9 @@ def cmd_verify(args, config_path: Path | None) -> int:
     # NOPASSWD-friendly; on this codepath we shouldn't pop askpass.
     strategy = build_sudo_strategy(cfg)
 
-    verify_result = run_verify(cfg, snapshot, bus, config_path=config_path)
+    verify_result = run_verify(
+        cfg, snapshot, bus, config_path=config_path or default_config_path()
+    )
 
     summary = derive_result(
         preflight_failed=False,
