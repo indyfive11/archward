@@ -244,21 +244,20 @@ def _sudo_rows(sudo_holder: dict) -> list[CheckRow]:
             "sudo", CheckStatus.FAIL,
             "sudo binary not found — archward cannot elevate",
         )]
+    from archward.privilege.sudo import passwordless_sudo
+
     try:
-        r = subprocess.run(
-            ["sudo", "-n", "true"],
-            check=False, capture_output=True, timeout=_SUDO_TIMEOUT_S,
-        )
+        passwordless = passwordless_sudo(timeout=_SUDO_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         return [CheckRow(
             "sudo", CheckStatus.WARN,
-            f"`sudo -n true` timed out after {_SUDO_TIMEOUT_S}s",
+            f"`sudo -n` probe timed out after {_SUDO_TIMEOUT_S}s",
         )]
-    if r.returncode == 0:
+    if passwordless:
         sudo_holder["ok"] = True
         return [CheckRow(
             "sudo", CheckStatus.PASS,
-            "passwordless sudo available (NOPASSWD or warm timestamp)",
+            "passwordless sudo available for pacman (NOPASSWD or warm timestamp)",
         )]
     # sudo -n can't distinguish a cold timestamp from a user with no sudo
     # rights at all (sudo deliberately authenticates before disclosing

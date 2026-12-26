@@ -108,6 +108,22 @@ def discover_askpass(override: str = "") -> str | None:
     return None
 
 
+def passwordless_sudo(timeout: float) -> bool:
+    """True if sudo runs without a password, either in general or for pacman.
+
+    `true` alone misses boxes whose sudoers allows only named commands, so the
+    command an update really needs is probed too. `-n` never prompts.
+    Raises what subprocess.run raises.
+    """
+    for command in (["true"], ["/usr/bin/pacman", "--version"]):
+        r = subprocess.run(
+            ["sudo", "-n", *command], check=False, capture_output=True, timeout=timeout,
+        )
+        if r.returncode == 0:
+            return True
+    return False
+
+
 class SudoStrategy(Protocol):
     askpass_path: str | None
 
@@ -129,21 +145,15 @@ class AskpassStrategy:
 
     def warmup(self) -> bool:
         # Askpass has no separate warmup step; the askpass binary is invoked when
-        # sudo asks for a password. Calling `sudo -n true` here lets us notice if
-        # the NOPASSWD path is already available.
+        # sudo asks for a password. Probing here lets us notice if the NOPASSWD
+        # path is already available.
         try:
-            r = subprocess.run(
-                ["sudo", "-n", "true"],
-                check=False,
-                capture_output=True,
-                timeout=5,
-            )
-            return r.returncode == 0
+            return passwordless_sudo(timeout=5)
         except FileNotFoundError:
             log.error("sudo binary not found")
             return False
         except subprocess.TimeoutExpired:
-            log.warning("sudo -n true timed out")
+            log.warning("sudo -n probe timed out")
             return False
 
     def env(self) -> dict[str, str]:
