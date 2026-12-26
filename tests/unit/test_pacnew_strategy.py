@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -59,14 +60,14 @@ def test_first_rule_wins(pacnew_cfg):
 
 
 def test_include_all_env_var_bypasses_since_filter(tmp_path, monkeypatch):
-    """ARCHWARD_PACNEW_INCLUDE_ALL=1 ignores the since_epoch mtime filter.
+    """ARCHWARD_PACNEW_INCLUDE_ALL=1 ignores the since_epoch age filter.
 
     Without the env var, a .pacnew created BEFORE since_epoch is filtered out.
     With it set, the file is returned regardless.
     """
     from archward.pacman.pacnew import find_pacnew_files
 
-    # Create an old .pacnew (mtime way before "now").
+    # Create an old .pacnew (written before the cutoff).
     old = tmp_path / "etc"
     old.mkdir()
     sample = old / "stale.conf.pacnew"
@@ -75,14 +76,14 @@ def test_include_all_env_var_bypasses_since_filter(tmp_path, monkeypatch):
     very_old = 1_000_000_000  # year 2001 in epoch
     os.utime(sample, (very_old, very_old))
 
-    # Without override: filtered out (mtime <= since_epoch).
+    # Without override: filtered out (changed before since_epoch).
     monkeypatch.delenv("ARCHWARD_PACNEW_INCLUDE_ALL", raising=False)
-    no_override = find_pacnew_files(roots=(old,), since_epoch=very_old + 100)
+    no_override = find_pacnew_files(roots=(old,), since_epoch=time.time() + 100)
     assert sample not in no_override
 
-    # With override: included regardless of mtime.
+    # With override: included regardless of age.
     monkeypatch.setenv("ARCHWARD_PACNEW_INCLUDE_ALL", "1")
-    with_override = find_pacnew_files(roots=(old,), since_epoch=very_old + 100)
+    with_override = find_pacnew_files(roots=(old,), since_epoch=time.time() + 100)
     assert sample in with_override
 
 
@@ -100,5 +101,5 @@ def test_include_all_env_other_values_dont_trigger(tmp_path, monkeypatch):
 
     for not_one in ("0", "true", "yes", ""):
         monkeypatch.setenv("ARCHWARD_PACNEW_INCLUDE_ALL", not_one)
-        result = find_pacnew_files(roots=(old,), since_epoch=very_old + 100)
+        result = find_pacnew_files(roots=(old,), since_epoch=time.time() + 100)
         assert sample not in result, f"value {not_one!r} should not trigger override"

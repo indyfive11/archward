@@ -41,7 +41,7 @@ testing tractable.
 
 | Variable | Effect |
 |---|---|
-| `ARCHWARD_PACNEW_INCLUDE_ALL=1` | `find_pacnew_files()` ignores the `since_epoch` filter; all `.pacnew` files in `/etc` are returned regardless of mtime. Use to exercise PacnewView's per-row buttons against a pre-staged synthetic file without timing the creation between snapshot and pacnew phases. Logs a warning when active so the override isn't silent. |
+| `ARCHWARD_PACNEW_INCLUDE_ALL=1` | `find_pacnew_files()` ignores the `since_epoch` filter; all `.pacnew` files in `/etc` are returned regardless of age. Use to exercise PacnewView's per-row buttons against a pre-staged synthetic file without timing the creation between snapshot and pacnew phases. Logs a warning when active so the override isn't silent. |
 
 Example workflow:
 

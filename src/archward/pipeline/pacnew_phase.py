@@ -20,7 +20,7 @@ PHASE = "pacnew"
 
 
 def scan_pacnew(cfg: ConfigModel, snapshot_path: Path, bus: EventBus) -> list[PacnewFile]:
-    """Find .pacnew files newer than the snapshot timestamp."""
+    """Find .pacnew files written since the snapshot timestamp."""
     bus.emit_start(PHASE, "Scanning for .pacnew files")
     ts_path = snapshot_path / ".timestamp"
     since_epoch: int | None = None

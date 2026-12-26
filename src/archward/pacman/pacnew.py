@@ -21,9 +21,13 @@ log = logging.getLogger(__name__)
 
 
 def find_pacnew_files(roots: tuple[Path, ...] = (Path("/etc"),), since_epoch: int | None = None) -> list[Path]:
-    """Find .pacnew files under `roots`. If `since_epoch` is given, filter to mtime > since.
+    """Find .pacnew files under `roots`. If `since_epoch` is given, keep files changed after it.
 
-    Test-mode env var: setting `ARCHWARD_PACNEW_INCLUDE_ALL=1` bypasses the mtime
+    "Changed" is the inode change time: pacman extracts files with the package's
+    build time as their mtime, so a .pacnew written by this very update can
+    carry an mtime older than the snapshot.
+
+    Test-mode env var: setting `ARCHWARD_PACNEW_INCLUDE_ALL=1` bypasses the age
     filter so all .pacnew files are returned regardless of age. Used to exercise
     PacnewView's per-row buttons against pre-staged files without triggering a
     real update. Logs a warning so the override isn't silent.
@@ -64,7 +68,7 @@ def find_pacnew_files(roots: tuple[Path, ...] = (Path("/etc"),), since_epoch: in
             p = Path(line)
             if since_epoch is not None and not include_all:
                 try:
-                    if p.stat().st_mtime <= since_epoch:
+                    if p.stat().st_ctime <= since_epoch:
                         continue
                 except OSError:
                     continue
