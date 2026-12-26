@@ -4,6 +4,46 @@ All notable changes to **archward** are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] — unreleased
+
+### Fixed
+
+- **New `.pacnew` files were usually not reported** (affects 0.5.1 and
+  earlier). pacman gives extracted files the package's build time, so a
+  `.pacnew` written by the current update looked older than the snapshot
+  and the run said "No new .pacnew files". The scan now uses the file's
+  change time, which also catches a `.pacnew` overwritten in place. If
+  you have relied on that message, check `/etc` for unmerged `.pacnew`
+  files (`pacdiff -o` lists them).
+- `.pacnew` files in root-only directories such as `/etc/sudoers.d` are
+  no longer dropped from the scan.
+- A package conflict that needs a removal is now found before the update
+  instead of failing it under `--noconfirm` after a clean-looking
+  preview.
+- Provider-selection prompts are detected again, `[y/N]` prompts default
+  to No, and run records keep pacman's conflict text.
+- `services.auto_prune` now works on the default config, not only with
+  `--profile`.
+- `archward doctor` and the sudo warmup recognise sudoers that allow
+  pacman without a password but not every command.
+- A config file or directory that could not be copied into a snapshot is
+  named in a warning instead of the snapshot being reported complete.
+
+### Added
+
+- **Conflict preview** — a dry transaction prepare under `fakeroot` (new
+  optional dependency). The risk phase warns, and `--auto` or headless
+  runs stop before the update.
+- When an update hits a conflict and someone can answer, archward offers
+  to run it again interactively.
+- A warning when the config file changed after the GUI loaded it.
+
+### Changed
+
+- Applying a `.pacnew` with "take new" is now an atomic swap using only
+  `cp`, `ln` and `rm`, so it works with askpass and command-limited
+  sudoers. Symlinked config files are refused.
+
 ## [0.5.1] — 2026-08-17
 
 ### Added

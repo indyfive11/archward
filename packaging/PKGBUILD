@@ -1,6 +1,6 @@
 # Maintainer: indyfive11 <203553604+indyfive11@users.noreply.github.com>
 pkgname=archward
-pkgver=0.5.1
+pkgver=0.5.2
 pkgrel=1
 pkgdesc="Safe-update GUI for Arch-based Linux distributions"
 arch=('any')
@@ -23,6 +23,7 @@ optdepends=(
   'x11-ssh-askpass: askpass for other DEs'
   'polkit: pkexec fallback'
   'meld: graphical merge tool for pacnew'
+  'fakeroot: detect package conflicts before updating'
   'libnotify: desktop notifications when an update finishes'
 )
 makedepends=('python-build' 'python-installer' 'python-wheel' 'python-hatchling')
