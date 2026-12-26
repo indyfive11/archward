@@ -37,12 +37,15 @@ def _write_text(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
 
 
-def _sudo_copy_if_exists(src: Path, dst: Path, strategy: SudoStrategy, mode: int | None = None) -> bool:
-    """Copy a (possibly root-owned) file via sudo if the source exists. Returns success bool."""
+def _sudo_copy_if_exists(src: Path, dst: Path, strategy: SudoStrategy, mode: int | None = None) -> bool | None:
+    """Copy a (possibly root-owned) file via sudo.
+
+    Returns None if there is no source to capture, False if capturing it failed.
+    """
     from archward.pacman.runner import run_capture
 
     if not src.exists():
-        return False
+        return None
     dst.parent.mkdir(parents=True, exist_ok=True)
     code, _, err = run_capture(["cp", "-a", str(src), str(dst)], strategy=strategy)
     if code != 0:
@@ -57,7 +60,7 @@ def _sudo_copy_if_exists(src: Path, dst: Path, strategy: SudoStrategy, mode: int
     return True
 
 
-def _sudo_targz_if_exists(src_dir: Path, dst: Path, strategy: SudoStrategy, mode: int | None = None) -> bool:
+def _sudo_targz_if_exists(src_dir: Path, dst: Path, strategy: SudoStrategy, mode: int | None = None) -> bool | None:
     """tar czf snapshot of a (possibly root-owned) directory.
 
     The .tar.gz is created by sudo tar and is initially root-owned. We chown it to
@@ -67,7 +70,7 @@ def _sudo_targz_if_exists(src_dir: Path, dst: Path, strategy: SudoStrategy, mode
     from archward.pacman.runner import run_capture
 
     if not src_dir.exists():
-        return False
+        return None
     rel = str(src_dir).lstrip("/")
     code, _, err = run_capture(
         ["tar", "czf", str(dst), "-C", "/", rel],
@@ -170,7 +173,11 @@ def _gather_packages(snap_root: Path, cfg: ConfigModel) -> dict[str, Path]:
     }
 
 
-def _gather_configs(snap_root: Path, strategy: SudoStrategy) -> list[Path]:
+def _gather_configs(
+    snap_root: Path, strategy: SudoStrategy, failed: list[Path] | None = None
+) -> list[Path]:
+    """Copy the config files and directories; sources that exist but could not
+    be captured are appended to `failed`."""
     cdir = snap_root / "configs"
     cdir.mkdir(parents=True, exist_ok=True)
     captured: list[Path] = []
@@ -185,8 +192,11 @@ def _gather_configs(snap_root: Path, strategy: SudoStrategy) -> list[Path]:
         (Path("/etc/systemd/resolved.conf"), cdir / "resolved.conf", None),
     ]
     for src, dst, mode in universal_files:
-        if _sudo_copy_if_exists(src, dst, strategy, mode):
+        ok = _sudo_copy_if_exists(src, dst, strategy, mode)
+        if ok:
             captured.append(dst)
+        elif ok is False and failed is not None:
+            failed.append(src)
 
     # Universal archives.
     universal_archives = [
@@ -194,8 +204,11 @@ def _gather_configs(snap_root: Path, strategy: SudoStrategy) -> list[Path]:
         (Path("/etc/sudoers.d"), cdir / "sudoers.d.tar.gz", 0o600),
     ]
     for src, dst, mode in universal_archives:
-        if _sudo_targz_if_exists(src, dst, strategy, mode):
+        ok = _sudo_targz_if_exists(src, dst, strategy, mode)
+        if ok:
             captured.append(dst)
+        elif ok is False and failed is not None:
+            failed.append(src)
 
     return captured
 
@@ -348,7 +361,8 @@ def take_snapshot(
         package_files = _gather_packages(snap_root, cfg)
 
         _step(2, "Configs")
-        config_files = _gather_configs(snap_root, strategy)
+        failed_captures: list[Path] = []
+        config_files = _gather_configs(snap_root, strategy, failed_captures)
 
         _step(3, "Network")
         _gather_network(snap_root)
@@ -396,10 +410,19 @@ def take_snapshot(
         helper_detected=None,
     )
 
+    message = f"Snapshot complete: {snapshot_id}"
+    status = PhaseStatus.PASS
+    if failed_captures:
+        # A WARN result, not a gate: a gate would prompt and stop unattended runs.
+        names = ", ".join(str(p) for p in failed_captures)
+        message += f" — NOT captured (rollback cannot restore): {names}"
+        status = PhaseStatus.WARN
+        bus.emit_log(PHASE, f"WARN {len(failed_captures)} config item(s) not captured: {names}")
+
     bus.emit_result(
         PHASE,
-        f"Snapshot complete: {snapshot_id}",
-        PhaseStatus.PASS,
+        message,
+        status,
         payload=SnapshotDonePayload(snapshot_id=snapshot_id),
     )
     return Snapshot(

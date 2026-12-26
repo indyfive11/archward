@@ -54,7 +54,7 @@ def _mock_working_gathers(monkeypatch) -> None:
         (pkg / "all.txt").write_text("bash 5.2-1\n")
         return {}
 
-    def fake_configs(snap_root: Path, strategy):
+    def fake_configs(snap_root: Path, strategy, failed=None):
         cdir = snap_root / "configs"
         cdir.mkdir(parents=True, exist_ok=True)
         (cdir / "pacman.conf").write_text("[options]\n")
